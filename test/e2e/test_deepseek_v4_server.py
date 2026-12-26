@@ -129,8 +129,8 @@ LONG_PROMPT_TOKENS = (18000, 21000, 24000, 27000)
 # four: one long prompt alone follows the text it ends in, and reads another value at
 # each send. A bound for gross failures: the launches' values are held call by call by
 # TestMonokernelCheck. On these prompts, the monokernels off (six sends) / on:
-# 0.0030 to 0.0078 / 0.0028 to 0.0086 (nine sends) for the two sent one a step,
-# 0.0013 to 0.0049 / 0.0012 to 0.0042 (four sends, through the two-request launches)
+# 0.0030 to 0.0078 / 0.0018 to 0.0092 (41 sends) for the two sent one a step,
+# 0.0013 to 0.0049 / 0.0012 to 0.0074 (15 sends, through the two-request launches)
 # for the two sent together
 LONG_KL_BOUND = 0.06
 # The KL test's prompts are cut at a random length a machine (kl_test_utils.get_input_ids:
