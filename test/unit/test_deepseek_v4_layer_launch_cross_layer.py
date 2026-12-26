@@ -1833,7 +1833,8 @@ def test_a_step_records_its_launches_and_a_step_with_pairs_compares_them(
     monkeypatch.setattr(
         ll.Step, "end", lambda self: (trails.append(list(self.trail)), end(self))[1]
     )
-    # no pair: no comparison (no collective is added to the step), the launches recorded all the same
+    # no pair: an eager step makes no comparison (no collective is added to it), the
+    # launches recorded all the same ...
     lm, built, made, hosts, fw = _build(
         monkeypatch, check="off", knobs={"no_pair": True}
     )
@@ -1843,6 +1844,15 @@ def test_a_step_records_its_launches_and_a_step_with_pairs_compares_them(
         and [i for i, _ in trails[-1]] == [0, 0, 1, 1, 2, 2, 3, 3]
         and not fw[0].step.trail
     )
+    # ... and a graph capture compares them once, as a capture with pairs does
+    capture = _capturing(monkeypatch)
+    T._step(lm, built)
+    assert len(seen) == 1 and seen[0] == tuple(ll.launches_digest(trails[-1]))
+    assert [i for i, _ in trails[-1]] == [0, 0, 1, 1, 2, 2, 3, 3]
+    capture["on"] = False
+    T._step(lm, built)
+    assert len(seen) == 1  # eager again: none
+    seen.clear()
     # with pairs: one comparison a step, of the step's launches by layer and kernel
     lm, built, made, hosts, fw = _build(monkeypatch, check="off")
     T._step(lm, built)
@@ -1886,11 +1896,28 @@ def test_a_step_whose_launches_differ_between_the_ranks_fails(
         assert (
             not fw[0].step.trail and not fw[0].step.next_pre
         )  # the step's end still ran
-    # a step without pairs has no such comparison to fail
+    # a step without pairs: eager, it has no such comparison to fail; as a graph
+    # capture it fails as one with pairs does, and is not captured
     lm, built, made, hosts, fw = _build(
         monkeypatch, check="off", knobs={"no_pair": True}
     )
+    _capturing(monkeypatch, on=False)
     T._step(lm, built)
+    _capturing(monkeypatch, on=True)
+    caplog.clear()
+    with (
+        caplog.at_level(logging.INFO),
+        pytest.raises(
+            RuntimeError, match="the ranks did not make the same span launches"
+        ),
+    ):
+        T._step(lm, built)
+    (err,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert (
+        "in a step of 1 x 7 rows (captured in a graph; this rank: 8 launches"
+        in err.getMessage()
+    )
+    assert not fw[0].step.trail and not fw[0].step.next_pre
 
 
 def test_the_ranks_agree_on_a_pair_before_a_captured_launch(world, monkeypatch, caplog):  # noqa: F811

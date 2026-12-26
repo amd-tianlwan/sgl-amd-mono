@@ -462,6 +462,70 @@ def test_a_rank_that_leaves_a_paired_layer_in_a_capture_makes_its_collective(
     assert (layer, "post") not in built[1][2][-2 * LAYERS :]
 
 
+def _two_widths(monkeypatch, batch):
+    """Two ranks of the stand-in server with launches at one request and at two (the
+    two-request template builds no launch that runs the next layer's pre), a step of
+    ``batch`` requests on each; rank 1 cannot read a call of layer 2: an accessor of
+    SGLang's raises there, and the layer keeps its own forward on that rank."""
+    group = TwoRanks()
+    monkeypatch.setattr(dist, "is_available", lambda: True)
+    monkeypatch.setattr(dist, "is_initialized", lambda: True)
+    monkeypatch.setattr(dist, "all_reduce", group.all_reduce)
+    monkeypatch.setattr(T, "ROWS", batch * ll.TOKENS)
+    built = {}
+    for r in (0, 1):
+        lm, b, *_ = X._build(monkeypatch, LAYERS, check="off", widths=(7, 14))
+        b._group = GROUP
+        for switches in b._switches.values():
+            for _, _, f in switches:
+                f.group = GROUP
+        built[r] = (lm, b)
+
+    def e8m0(with_indexer):
+        raise AttributeError("an accessor SGLang changed")
+
+    built[1][0].model.layers[2].self_attn._q_lora_quant_e8m0 = e8m0
+    steps = {r: (lambda r=r: T._step(*built[r], batch=batch)) for r in (0, 1)}
+    return group, built, steps
+
+
+@pytest.mark.parametrize("batch", [1, 2])
+def test_a_capture_whose_launches_differ_between_the_ranks_is_refused(
+    world, monkeypatch, batch
+):  # noqa: F811
+    """A graph capture of a served width compares the ranks' launches at the step's
+    end: at a width with pairs (one request) and at one without (two requests). A rank
+    that alone left a layer records that layer's own forward where the others record
+    its launches; the captured step fails on every rank with the one error, so the
+    graph is not captured (the server does not come up), and no rank is left in a
+    collective another did not make."""
+    group, built, steps = _two_widths(monkeypatch, batch)
+    assert bool(built[0][1]._paired.get(batch)) is (batch == 1)
+    X._capturing(monkeypatch)
+    out, failed = group.run(steps)
+    assert not out and sorted(failed) == [0, 1]
+    said = (
+        "the ranks did not make the same span launches in a step of "
+        f"{batch} x 7 rows (captured in a graph"
+    )
+    assert all(
+        isinstance(e, RuntimeError) and said in str(e) for e in failed.values()
+    ), failed
+    # both ranks made the same collectives, the last one the launches' digest
+    assert group.made[0] == group.made[1]
+    assert group.made[0][-1] == "all_reduce[8 x int64]"
+
+
+def test_an_eager_step_without_pairs_compares_no_launches(world, monkeypatch):  # noqa: F811
+    """Outside a capture a step of a width without pairs gets no collective for its
+    launches: a served step pays none. (There the launches that wait on the rank that
+    made others stop their ranks at the sums' deadline; the stand-in's do not wait.)"""
+    group, built, steps = _two_widths(monkeypatch, 2)
+    out, failed = group.run(steps)
+    assert sorted(out) == [0, 1] and not failed
+    assert group.made == {0: [], 1: []}
+
+
 # ---------------------------------------------------------------------------------
 # the decision which forward a server's steps run (``layer_launch.serves`` for the
 # target's verify steps, ``draft.serves`` for the draft's). On a server of verify

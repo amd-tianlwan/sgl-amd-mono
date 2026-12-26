@@ -815,13 +815,17 @@ def _same_on_every_rank(words: list, group) -> bool:
 
 def check_same_launches(step: Step, batch: int, group) -> None:
     """Every rank's step made the same span launches, layer by layer: a CPU
-    collective of the launches' digest at the end of a step of a batch that has pairs
-    -- a captured step (nothing has run yet: a graph whose launches differ between the
-    ranks is not captured) and an eager one. The launches pair across the ranks by
-    their count alone: ranks on different kernels of one family, or one on the launch
-    with the next layer's pre and one on the plain post, would sum each other's rows.
-    The glue's decisions read what every rank shares; this holds them to it. A step
-    whose launches differ fails on every rank (the collective's answer is one)."""
+    collective of the launches' digest at the end of a step -- of every captured step
+    (nothing has run yet: a graph whose launches differ between the ranks is not
+    captured), and at a batch that has pairs of an eager one too. The launches pair
+    across the ranks by their count alone: ranks on different kernels of one family,
+    or one on the launch with the next layer's pre and one on the plain post, would
+    sum each other's rows, and a rank that alone runs a layer's own forward leaves
+    the others' launches waiting for it. The glue's decisions read what every rank
+    shares; this holds them to it. A step whose launches differ fails on every rank
+    (the collective's answer is one). An eager step of a batch without pairs makes no
+    such collective: the launches that wait on a rank stop their ranks at the sums'
+    deadline."""
     if _same_on_every_rank(launches_digest(step.trail), group):
         return
     how = "captured in a graph" if _capturing() else "eager"
@@ -1455,6 +1459,7 @@ class LayerForward:
         # that failed -- makes it all the same, with "not here": every rank makes the
         # step's collectives in one order, and the step's end then finds that the
         # ranks' launches differ and fails the capture on every rank
+        # (``check_same_launches``, which a capture of a batch without pairs makes too)
         owed = capturing and bool(self.verdict) and self.pair is not None
         self._pair_asked = False
         try:
@@ -2755,8 +2760,9 @@ class Built:
                 out = self._sglang_forward(
                     input_ids, positions, forward_batch, input_embeds, *args, **kwargs
                 )
-            if self._paired.get(batch):
-                # the ranks made the same launches, or the step fails
+            if self._paired.get(batch) or (_capturing() and self._served.get(batch)):
+                # the ranks made the same launches, or the step fails: every graph
+                # capture of a served batch, and every step of a batch with pairs
                 check_same_launches(self._step, batch, self._group)
             return out
         finally:
